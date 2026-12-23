@@ -1,0 +1,184 @@
+*ipynb-buffer.txt*  Jupyter notebooks as plain Python buffers
+
+==============================================================================
+CONTENTS                                               *ipynb-buffer-contents*
+
+  1. Introduction ............................ |ipynb-buffer-intro|
+  2. Setup ................................... |ipynb-buffer-setup|
+  3. Cells ................................... |ipynb-buffer-cells|
+  4. Keys and commands ....................... |ipynb-buffer-commands|
+  5. Kernels ................................. |ipynb-buffer-kernels|
+  6. Markdown and math ....................... |ipynb-buffer-markdown|
+  7. Highlights .............................. |ipynb-buffer-highlights|
+
+==============================================================================
+1. INTRODUCTION                                  *ipynb-buffer* *ipynb-buffer-intro*
+
+A `.ipynb` file opens as a Python buffer with `# %%` cell markers. LSP,
+completion, treesitter and all motions work as in a `.py` file. |:w| writes
+a regular notebook (nbformat 4), outputs included.
+
+Requirements: Neovim 0.12+, `ipykernel` in the environment that runs your
+code, and a Jupyter server there or anywhere on $PATH.
+Optional: a terminal with kitty graphics placeholders (kitty, ghostty) for
+plots and math, treesitter markdown parsers, `pdflatex` and `pdftocairo`. In
+tmux, images need `set -g allow-passthrough on`.
+Run `:checkhealth ipynb-buffer` to check.
+
+==============================================================================
+2. SETUP                                                  *ipynb-buffer-setup*
+
+The plugin must be loaded at startup (it handles |BufReadCmd| for *.ipynb).
+>lua
+    require("ipynb-buffer").setup({
+      keys = {                     -- all actions: |ipynb-buffer-keys|
+        run_and_next = "<S-CR>",
+        run = "<C-CR>",
+        interrupt = "<C-c>",
+        next_cell = "]]",
+        prev_cell = "[[",
+      },
+      python = nil,                -- path, or function(notebook_path) -> path
+      format = {
+        on_save = false,
+        fn = nil,                  -- function(bufnr, lang): own formatter
+      },
+      max_output_lines = 12,       -- inline output lines per cell
+      highlights = {},             -- |ipynb-buffer-highlights|
+      image = {                    -- plots; sizes in cells
+        enabled = "auto",          -- true: skip the terminal check
+        scale = 1, max_width = 80, max_height = 18,
+      },
+      markdown = true,             -- highlight markdown cells
+      math = { enabled = true, cjk_font = "ipxm" },
+    })
+<
+==============================================================================
+3. CELLS                                                  *ipynb-buffer-cells*
+
+    `# %%`              starts a code cell
+    `# %% [markdown]`   starts a markdown cell; its lines start with `# `
+    `# %% [raw]`        starts a raw cell; its lines start with `# `
+
+Add, delete, split, merge or move cells by editing these lines. Each header
+shows the cell number, and code cells show their execution state and count.
+Outputs and metadata are tied to the header line and follow it through
+edits and undo. In markdown cells, <CR>, |o| and |O| continue the `# ` prefix,
+and pasted lines and multi-line snippets get it afterwards.
+
+`require("ipynb-buffer").lang()` returns the language of the cell under the
+cursor ("python", "markdown", "text"; nil outside notebooks), for snippet and
+completion plugins that choose by filetype.
+
+==============================================================================
+4. KEYS AND COMMANDS                                   *ipynb-buffer-commands*
+
+                                                         *:Ipynb* *ipynb-buffer-keys*
+Every action is a command, `:Ipynb {action}`, and gets a buffer-local key
+when `keys.{action}` is set. The first five are mapped by default; the other
+keys are only suggestions.
+
+    action               key          ~
+    run_and_next         <S-CR>       Run cell, go to the next (creates one at the end)
+    run                  <C-CR>       Run cell
+    interrupt            <C-c>        Interrupt
+    next_cell            ]]           Next cell
+    prev_cell            [[           Previous cell
+    run_all              <leader>ja   Run all cells
+    output               <leader>jo   Toggle the output pane
+    add_below            <leader>jb   New code cell below
+    add_above            <leader>jB   New code cell above
+    add_markdown_below   <leader>jm   New markdown cell below
+    add_markdown_above   <leader>jM   New markdown cell above
+    format               <leader>jf   Format every cell
+    env                  <leader>je   Choose the Python environment
+    restart              <leader>jr   Restart the kernel
+    shutdown             <leader>jq   Shut down this notebook's kernel
+    stop                 <leader>jQ   Stop the Jupyter server (all kernels)
+    browser              <leader>jw   Open the live kernel in JupyterLab
+
+To map all of them:
+>lua
+    require("ipynb-buffer").setup({
+      keys = {
+        run_and_next = "<S-CR>",
+        run = "<C-CR>",
+        interrupt = "<C-c>",
+        next_cell = "]]",
+        prev_cell = "[[",
+        run_all = "<leader>ja",
+        output = "<leader>jo",
+        add_below = "<leader>jb",
+        add_above = "<leader>jB",
+        add_markdown_below = "<leader>jm",
+        add_markdown_above = "<leader>jM",
+        format = "<leader>jf",
+        env = "<leader>je",
+        restart = "<leader>jr",
+        shutdown = "<leader>jq",
+        stop = "<leader>jQ",
+        browser = "<leader>jw",
+      },
+    })
+<
+format uses the formatter set up for each cell's language: conform.nvim if it
+has one, else LSP / none-ls. env replaces a running kernel, and the choice is
+not remembered. The add_* actions move the cursor into the new cell.
+
+The output pane is a normal read-only buffer with the full output (plots too) of every
+cell. It follows the cursor.
+
+==============================================================================
+5. KERNELS                                              *ipynb-buffer-kernels*
+
+The kernel's Python is the first of:
+  1. the `python` option,
+  2. the active environment: `$VIRTUAL_ENV`, then `$CONDA_PREFIX`,
+  3. `python3` on $PATH.
+It needs `ipykernel`. `:Ipynb env` switches it for one notebook.
+
+The Jupyter server runs with the same Python if that has `jupyter_server`,
+else with the one behind `jupyter-server` on $PATH. It listens on 127.0.0.1
+with a random token, which is passed through the environment (not the
+command line) and stored with mode 600 under
+`$XDG_STATE_HOME/ipynb-buffer.nvim`. The server outlives Neovim. Idle
+kernels are culled after an hour, and the server exits after two hours
+without activity, or on `:Ipynb stop`.
+
+==============================================================================
+6. MARKDOWN AND MATH                                   *ipynb-buffer-markdown*
+
+Markdown cells are highlighted with the treesitter `markdown` and
+`markdown_inline` parsers, and the `# ` prefix is concealed (|conceallevel|
+is set to 2 in notebook windows).
+
+`$...$`, `$$...$$` and bare `\begin{align}` (gather, equation, multline,
+...) environments are compiled with `pdflatex` and shown as images. Inline math is sized to the text line. The LaTeX source is
+shown while the cursor is on the formula, until it has been compiled, and
+when LaTeX reports an error. Images are cached in
+`stdpath("cache")/ipynb-buffer/math`.
+
+==============================================================================
+7. HIGHLIGHTS                                        *ipynb-buffer-highlights*
+
+The colours follow the colour scheme. Groups defined by the colour scheme or
+your config are left alone, and `highlights` in setup() overrides them:
+>lua
+    highlights = { IpynbHeader = { bg = "#2d3f76", fg = "#ffffff" } }
+<
+
+    IpynbHeader     header band of code and raw cells
+    IpynbHeaderMarkdown  header band of markdown cells
+    IpynbCount      cell number, execution count
+    IpynbMarkdown   markdown text
+    IpynbOut        output text
+    IpynbStderr     stderr output
+    IpynbError      error line, failed cell
+    IpynbErrorDim   traceback
+    IpynbGutter     output gutter
+    IpynbRunning    running cell
+    IpynbQueued     queued or interrupted cell
+    IpynbOk         finished cell
+    IpynbBarIdle    bar of cells not run in this session
+
+ vim:tw=78:ts=8:ft=help:norl:
