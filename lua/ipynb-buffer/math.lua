@@ -115,31 +115,65 @@ local function on_cursor(buf, m)
   return math.min(a, b) <= m.er and math.max(a, b) >= m.sr
 end
 
-local function draw(buf, o)
-  for _, id in ipairs(o.marks or {}) do api.nvim_buf_del_extmark(buf, ns, id) end
-  o.marks = {}
+--- Where a formula goes. Sets o.over (drawn over the source lines) or o.replace (the source lines are
+--- hidden as a whole and the image takes their place), else the image goes below the text around it.
+local function layout(buf, o)
+  local m = o.m
+  local lines = api.nvim_buf_get_lines(buf, m.sr, m.er + 1, false)
+  local info = vim.fn.getwininfo(vim.fn.bufwinid(buf))[1]
+  local width = info and vim.wo[info.winid].wrap and math.max(1, info.width - info.textoff) or math.huge
+  o.src_rows = 0 -- screen rows of the source
+  for _, l in ipairs(lines) do o.src_rows = o.src_rows + math.max(1, math.ceil(vim.fn.strdisplaywidth(l) / width)) end
+  local wraps = o.src_rows > #lines
+  local tail = (lines[#lines] or ""):sub(m.ec + 1):find("%S")
+  local alone = not tail and (lines[1] or ""):sub(1, m.sc):match("^#?%s*$")
+  o.over = not tail and not wraps
+  -- concealed text still wraps as if it were visible, which would leave blank rows above the image
+  o.replace = wraps and alone and m.sr > 0 and not (o.img.h == 1 and #lines == 1 and not m.display)
+end
+
+--- nearest line above row that is not hidden by a formula
+local function anchor(all, row)
+  for i = #all, 1, -1 do
+    local o = all[i]
+    if o.replace and not o.hidden and o.m.sr <= row and row <= o.m.er then row = o.m.sr - 1 end
+  end
+  return row
+end
+
+--- hang: row -> virtual lines below it, shared by the formulas that end up there
+local function draw(buf, o, all, hang)
   local m, img, h = o.m, o.img, o.img.h
   local rows, lines = image.rows(img), api.nvim_buf_get_lines(buf, m.sr, m.er + 1, false)
   local function mark(row, col, opts)
     opts.strict = false; opts.undo_restore = false; opts.invalidate = true
-    o.marks[#o.marks + 1] = api.nvim_buf_set_extmark(buf, ns, row, col, opts)
+    api.nvim_buf_set_extmark(buf, ns, row, col, opts)
+  end
+  local function add(row, vl)
+    hang[row] = vim.list_extend(hang[row] or {}, vl)
   end
   local function below(from, blank)
     local vl = {}
     for r = from, h do vl[#vl + 1] = blank and { { "" } } or { { (" "):rep(o.over and m.sc or 0) }, { rows[r], img.hl } } end
-    if #vl > 0 then mark(m.er, 0, { virt_lines = vl }) end
+    add(m.er, vl)
+  end
+  if o.replace then
+    local vl = {}
+    if o.hidden then -- the source is shown: fill up to the height of the image
+      for _ = o.src_rows + 1, h do vl[#vl + 1] = { { "" } } end
+      add(m.er, vl)
+    else
+      for r = 1, h do vl[r] = { { (" "):rep(m.sc) }, { rows[r], img.hl } } end
+      mark(m.sr, 0, { end_row = m.er, conceal_lines = "" })
+      add(anchor(all, m.sr - 1), vl)
+    end
+    return
   end
   if h == 1 and #lines == 1 then
     if not o.hidden then
       mark(m.sr, m.sc, { end_row = m.er, end_col = m.ec, conceal = "", virt_text = { { rows[1], img.hl } }, virt_text_pos = "inline" })
     end
     return
-  end
-  -- over the source lines, unless there is text after the formula or a line wraps
-  local info = vim.fn.getwininfo(vim.fn.bufwinid(buf))[1]
-  o.over = not (lines[#lines] or ""):sub(m.ec + 1):find("%S")
-  for _, l in ipairs(lines) do
-    if info and vim.wo[info.winid].wrap and vim.fn.strdisplaywidth(l) > info.width - info.textoff then o.over = false end
   end
   if o.hidden then return below(o.over and #lines + 1 or 1, true) end -- keeps the text below in place
   mark(m.sr, m.sc, { end_row = m.er, end_col = m.ec, conceal = "" })
@@ -149,6 +183,19 @@ local function draw(buf, o)
   end
   if #lines > h then mark(m.sr + h, 0, { end_row = m.er, conceal_lines = "" }) end
   below(#lines + 1)
+end
+
+local function draw_all(buf, all)
+  api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  local hang = {}
+  for _, o in ipairs(all) do layout(buf, o) end
+  for _, o in ipairs(all) do draw(buf, o, all, hang) end
+  -- one mark per line: Neovim does not keep the order of several
+  for row, vl in pairs(hang) do
+    if #vl > 0 then
+      api.nvim_buf_set_extmark(buf, ns, row, 0, { virt_lines = vl, strict = false, undo_restore = false, invalidate = true })
+    end
+  end
 end
 
 --- maths: { { sr, sc, er, ec (0-based buffer range), text, display } }
@@ -169,20 +216,21 @@ function M.update(buf, st, maths)
     if file then w, h = cells_for(file, m, win) end
     local img = w and st.math_pool:get(file, w, h)
     if img then
-      local o = { m = m, img = img, hidden = here }
-      st.math[#st.math + 1] = o
-      draw(buf, o)
+      st.math[#st.math + 1] = { m = m, img = img, hidden = here }
     end
   end
+  draw_all(buf, st.math)
   st.math_pool:commit()
 end
 
 --- show the source of the formulas on the cursor line(s)
 function M.cursor(buf, st)
+  local changed = false
   for _, o in ipairs(st.math or {}) do
     local here = on_cursor(buf, o.m)
-    if here ~= o.hidden then o.hidden = here; draw(buf, o) end
+    if here ~= o.hidden then o.hidden = here; changed = true end
   end
+  if changed then draw_all(buf, st.math) end
   if st.math_skipped then
     for _, m in ipairs(st.maths) do if on_cursor(buf, m) then return end end
     M.update(buf, st)
