@@ -31,6 +31,7 @@ M.defaults = {
     shutdown = false,
     stop = false,
     browser = false,
+    json = false,
     env = false,
     format = false,
     add_below = false,
@@ -802,6 +803,23 @@ function M.set_python(py)
   render(buf)
 end
 
+--- every environment a kernel was started in so far, latest first. The bridge writes a kernelspec for
+--- each one at every start, so those files are the history.
+local function used_pythons()
+  local state = vim.env.XDG_STATE_HOME
+  local dir = (state and state ~= "" and state or vim.fn.expand("~/.local/state")) .. "/ipynb-buffer.nvim/jupyter/kernels"
+  local found = {}
+  for name in vim.fs.dir(dir) do
+    local file = dir .. "/" .. name .. "/kernel.json"
+    local stat = vim.uv.fs_stat(file)
+    local ok, spec = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(file), "\n")) end)
+    local py = stat and ok and type(spec) == "table" and type(spec.argv) == "table" and spec.argv[1]
+    if type(py) == "string" and vim.fn.executable(py) == 1 then found[#found + 1] = { py = py, time = stat.mtime.sec } end
+  end
+  table.sort(found, function(a, b) return a.time > b.time end)
+  return vim.tbl_map(function(f) return f.py end, found)
+end
+
 --- popup: choose the environment for this notebook
 function M.select_env()
   local st = S[api.nvim_get_current_buf()]
@@ -815,6 +833,7 @@ function M.select_env()
   end
   add(current, "current")
   add(active_python(), "active")
+  for _, py in ipairs(used_pythons()) do add(py, "used before") end
   for _, py in ipairs(M.venvs(st.path)) do add(py) end
   add(vim.fn.exepath("python3"), "$PATH")
   items[#items + 1] = { other = true }
@@ -852,6 +871,60 @@ function M.jump(dir)
   else
     for i = #cells, 1, -1 do if cells[i].row < row then return api.nvim_win_set_cursor(0, { cells[i].row + 1, 0 }) end end
   end
+end
+
+-- ----------------------------------------------------------------------------- the file as JSON
+local function to_json_row(lines, n) -- line of the n-th cell in indented JSON (as Jupyter and this plugin write it)
+  for i, l in ipairs(lines) do
+    if l:match('^%s*"cell_type":') then
+      n = n - 1
+      if n == 0 then return i end
+    end
+  end
+end
+
+local kept = {} -- path -> the environment in use, while the file is shown as JSON
+--- switch between the notebook and the file itself, as JSON with Neovim's own reading and writing
+function M.toggle_json()
+  local buf = api.nvim_get_current_buf()
+  local st, path = S[buf], api.nvim_buf_get_name(buf)
+  local function no(msg) vim.notify("ipynb: " .. msg, vim.log.levels.WARN) end
+  if vim.bo[buf].modified or not vim.uv.fs_stat(path) then return no("save first (:w), then switch") end
+  local row, nth = api.nvim_win_get_cursor(0)[1], 0
+  if st then
+    for _, d in pairs(st.cells) do if d.running or d.queued then return no("cells are still running") end end
+    for _, c in ipairs(parse(buf)) do if c.row < row then nth = nth + 1 end end
+  else
+    local ok, nb = pcall(vim.json.decode, table.concat(vim.fn.readfile(path, "b"), "\n"))
+    if not ok then return no("not valid JSON: " .. nb) end
+    if type(nb) ~= "table" or type(nb.cells) ~= "table" then return no("no notebook cells (nbformat 4) in it") end
+    for _, l in ipairs(api.nvim_buf_get_lines(buf, 0, row, false)) do
+      if l:match('^%s*"cell_type":') then nth = nth + 1 end
+    end
+  end
+  if st then kept[path] = { python = st.python, server_python = st.server_python } end
+  -- a new buffer: keys, decorations and language servers of the other view go with the old one
+  local wins, tmp = vim.fn.win_findbuf(buf), api.nvim_create_buf(false, true)
+  for _, w in ipairs(wins) do api.nvim_win_set_buf(w, tmp) end
+  api.nvim_buf_delete(buf, { force = true })
+  M._as_json = st ~= nil
+  vim.cmd("keepalt edit " .. vim.fn.fnameescape(path))
+  M._as_json = nil
+  local new = api.nvim_get_current_buf()
+  for _, w in ipairs(wins) do if api.nvim_win_is_valid(w) then api.nvim_win_set_buf(w, new) end end
+  if api.nvim_buf_is_valid(tmp) and tmp ~= new then api.nvim_buf_delete(tmp, { force = true }) end
+  local to
+  if st then
+    to = to_json_row(api.nvim_buf_get_lines(new, 0, -1, false), nth)
+  else
+    if S[new] and kept[path] then
+      S[new].python, S[new].server_python = kept[path].python, kept[path].server_python
+      kept[path] = nil
+    end
+    local c = parse(new)[math.max(1, nth)]
+    to = c and c.row + 1
+  end
+  if to then api.nvim_win_set_cursor(0, { to, 0 }); vim.cmd("normal! zz") end
 end
 
 -- ----------------------------------------------------------------------------- setup
@@ -921,6 +994,7 @@ local actions = {
   { "shutdown", "shut down this notebook's kernel", function() M.shutdown() end },
   { "stop", "stop the Jupyter server (all kernels)", function() M.stop_server() end },
   { "browser", "open in JupyterLab", function() M.browser() end },
+  { "json", "switch between notebook and JSON", function() M.toggle_json() end },
 }
 local commands = {}
 for _, a in ipairs(actions) do commands[a[1]] = a[3] end
@@ -998,6 +1072,7 @@ function M.setup(opts)
   api.nvim_create_autocmd("ColorScheme", { group = g, callback = hl })
   api.nvim_create_autocmd("BufReadCmd", { group = g, pattern = "*.ipynb", callback = function(ev)
     local buf = ev.buf
+    if M._as_json or vim.b[buf].ipynb_json then return end -- read below
     teardown(buf) -- :e on an open notebook
     pcall(api.nvim_del_augroup_by_name, "ipynb_buffer_" .. buf)
     if not load(buf, vim.fn.fnamemodify(ev.file, ":p")) then
@@ -1012,6 +1087,18 @@ function M.setup(opts)
     vim.bo[buf].modified = false
     attach(buf)
   end })
+  api.nvim_create_autocmd("BufReadCmd", { group = g, pattern = "*.ipynb", nested = true, callback = function(ev)
+    if not (M._as_json or vim.b[ev.buf].ipynb_json) then return end
+    vim.b[ev.buf].ipynb_json = true -- so that :e stays JSON
+    local ignore = vim.o.eventignore
+    vim.opt.eventignore:append("BufReadCmd")
+    local ok, err = pcall(vim.cmd, "edit" .. (vim.v.cmdbang == 1 and "!" or ""))
+    vim.o.eventignore = ignore
+    if not ok then return vim.notify("ipynb: " .. err, vim.log.levels.ERROR) end
+    if vim.bo[ev.buf].filetype == "" then vim.bo[ev.buf].filetype = "json" end
+    local key = M.config.keys.json
+    if key then vim.keymap.set("n", key, M.toggle_json, { buffer = ev.buf, silent = true, desc = "ipynb: back to the notebook" }) end
+  end })
   api.nvim_create_autocmd("BufNewFile", { group = g, pattern = "*.ipynb", callback = function(ev)
     load(ev.buf, vim.fn.fnamemodify(ev.file, ":p"))
     -- buftype stays "" (LSP skips special buffers); BufWriteCmd still handles :w
@@ -1021,7 +1108,8 @@ function M.setup(opts)
   api.nvim_create_user_command("Ipynb", function(a)
     local f = commands[a.args]
     if not f then return vim.notify("ipynb: unknown command: " .. a.args, vim.log.levels.ERROR) end
-    if not S[api.nvim_get_current_buf()] then return vim.notify("ipynb: not a notebook buffer", vim.log.levels.WARN) end
+    local json = a.args == "json" and api.nvim_buf_get_name(0):match("%.ipynb$") -- also the way back
+    if not S[api.nvim_get_current_buf()] and not json then return vim.notify("ipynb: not a notebook buffer", vim.log.levels.WARN) end
     f()
   end, {
     nargs = 1, desc = "ipynb-buffer.nvim",

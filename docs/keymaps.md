@@ -26,9 +26,11 @@ require("ipynb-buffer").setup({
     shutdown = "<leader>jq",            -- shut down this notebook's kernel
     stop = "<leader>jQ",                -- stop the Jupyter server (all kernels)
     browser = "<leader>jw",             -- open the live kernel in JupyterLab
+    json = "<leader>jj",                -- show the file as JSON, and back
   },
 })
 ```
 
 Each name is also the command: `:Ipynb run_all`, `:Ipynb add_below` and so on. Set a default to `false` to
-unmap it. `env` replaces a running kernel, and the choice is not remembered.
+unmap it. `env` replaces a running kernel, and the choice is not remembered; its list
+includes every environment you have used before.
