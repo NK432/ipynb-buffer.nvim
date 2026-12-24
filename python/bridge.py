@@ -101,7 +101,9 @@ def server():
         for info in list_running_servers():
             if info.get("pid") == p.pid:
                 srv = {"url": info["url"], "token": token, "pid": p.pid}
-                json.dump(srv, open(STATE, "w")); os.chmod(STATE, 0o600)
+                if not alive(srv): break  # announced, but not accepting connections yet
+                with open(os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                    json.dump(srv, f)
                 return srv
         time.sleep(0.1)
     fatal("jupyter server did not start in 30 s")
