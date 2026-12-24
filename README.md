@@ -9,11 +9,11 @@ regular `.ipynb`, outputs included, that Jupyter, VS Code and GitHub open as usu
 ![Markdown with rendered math, cell status, inline plots and the output pane](assets/screenshot.png)
 
 ```python
-# %% [markdown]
+# %% [markdown]   1/2                                           markdown
 # ## Fit a line
 # The model is $y = ax + b$.
 
-# %%                                                       ✓ 0.4s [1]
+# %%   2/2                                                    ✓ 0.4s [1]
 import numpy as np
 x = np.linspace(0, 1, 50)
 y = 2 * x + 1 + np.random.normal(0, 0.1, 50)
@@ -24,8 +24,10 @@ np.polyfit(x, y, 1)
 ## Features
 
 - **No conversion step.** No jupytext pairing, no hidden `.py` copies. The `.ipynb` is read and written directly.
+- **The raw file is one command away.** `:Ipynb json` shows the notebook as JSON, and switches back. The kernel keeps
+  running.
 - **Real Jupyter kernels.** Code runs in a normal Jupyter server (bound to `127.0.0.1` with a random token). `:Ipynb browser` opens the same live kernel in JupyterLab.
-- **Execution status like VS Code.** Each cell shows `◐ running 3.5s`, `○ queued`, `✓ 0.3s` or `✗` and its
+- **Execution status like VS Code.** Each cell shows `◐ 3.5s` while running, `○ queued`, `✓ 0.3s` or `✗` and its
   execution count, with a coloured bar down the cell.
 - **Inline output** under each cell, plus an output pane with the full text and plots of every cell (a normal
   buffer you can search and yank from).
@@ -54,17 +56,62 @@ Tested on Linux; macOS should work. Run `:checkhealth ipynb-buffer` to see what 
 
 ## Installation
 
-[lazy.nvim](https://github.com/folke/lazy.nvim):
+The plugin must be loaded at startup, so that it can handle `*.ipynb` files. There are no plugin dependencies.
+
+With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
-{
-  "NK432/ipynb-buffer.nvim",
-  lazy = false, -- must handle *.ipynb before the file is read
-  opts = {},
-}
+{ "NK432/ipynb-buffer.nvim", lazy = false, opts = {} }
 ```
 
-Other plugin managers: add the repository and call `require("ipynb-buffer").setup()` at startup.
+With `vim.pack`, built into Neovim 0.12:
+
+```lua
+vim.pack.add({ "https://github.com/NK432/ipynb-buffer.nvim" })
+require("ipynb-buffer").setup()
+```
+
+<details>
+<summary>mini.deps, vim-plug, paq-nvim, or no plugin manager</summary>
+
+[mini.deps](https://github.com/nvim-mini/mini.deps):
+
+```lua
+MiniDeps.add("NK432/ipynb-buffer.nvim")
+require("ipynb-buffer").setup()
+```
+
+[vim-plug](https://github.com/junegunn/vim-plug), in `init.vim`, then `:PlugInstall`:
+
+```vim
+call plug#begin()
+Plug 'NK432/ipynb-buffer.nvim'
+call plug#end()
+lua require("ipynb-buffer").setup()
+```
+
+[paq-nvim](https://github.com/savq/paq-nvim), then `:PaqInstall`:
+
+```lua
+require("paq")({ "savq/paq-nvim", "NK432/ipynb-buffer.nvim" })
+require("ipynb-buffer").setup()
+```
+
+No plugin manager:
+
+```sh
+git clone https://github.com/NK432/ipynb-buffer.nvim \
+  ~/.local/share/nvim/site/pack/plugins/start/ipynb-buffer.nvim
+nvim --headless -c 'helptags ALL' -c q
+```
+
+and in `init.lua`:
+
+```lua
+require("ipynb-buffer").setup()
+```
+
+</details>
 
 ## Usage
 
